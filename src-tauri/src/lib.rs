@@ -1066,9 +1066,65 @@ fn rand_local_name() -> String {
     rand_from_chars(b"abcdefghijklmnopqrstuvwxyz0123456789", 10)
 }
 
-/// 给 z.ai 注册表单用的随机密码（去掉易混淆字符）
+/// 给 z.ai 注册表单用的 16 位随机密码，去掉易混淆字符并保证包含字母和数字。
 fn rand_reg_password() -> String {
-    rand_from_chars(b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", 16)
+    // 16 字节选字符，另外 15 字节用于打乱顺序。
+    let mut random = [0u8; 31];
+    crate::oauth::getrandom_fallback(&mut random);
+    reg_password_from_random(&random)
+}
+
+fn reg_password_from_random(random: &[u8; 31]) -> String {
+    const LETTERS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ";
+    const DIGITS: &[u8] = b"23456789";
+    const CHARS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut password: [u8; 16] = std::array::from_fn(|i| CHARS[(random[i] as usize) % CHARS.len()]);
+    // 从混合字符集随机抽样不能保证两类字符都出现，先各保留一位。
+    password[0] = LETTERS[(random[0] as usize) % LETTERS.len()];
+    password[1] = DIGITS[(random[1] as usize) % DIGITS.len()];
+    for i in (1..password.len()).rev() {
+        password.swap(i, (random[15 + i] as usize) % (i + 1));
+    }
+    password.into_iter().map(char::from).collect()
+}
+
+#[cfg(test)]
+mod reg_password_tests {
+    use super::{rand_reg_password, reg_password_from_random};
+
+    fn assert_valid(password: &str) {
+        assert_eq!(password.len(), 16, "注册密码必须保持 16 位");
+        assert!(password.bytes().all(|b| {
+            b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(&b)
+        }), "注册密码只能包含去掉易混淆字符后的字母和数字");
+        assert!(password.bytes().any(|b| b.is_ascii_alphabetic()), "密码需包含字母");
+        assert!(password.bytes().any(|b| b.is_ascii_digit()), "密码需包含数字");
+    }
+
+    #[test]
+    fn repairs_all_letter_random_input() {
+        assert_valid(&reg_password_from_random(&[0; 31]));
+    }
+
+    #[test]
+    fn repairs_all_digit_random_input() {
+        // 原字符集下，48 会映射成数字 2。
+        assert_valid(&reg_password_from_random(&[48; 31]));
+    }
+
+    #[test]
+    fn satisfies_policy_for_every_uniform_byte() {
+        for byte in 0..=u8::MAX {
+            assert_valid(&reg_password_from_random(&[byte; 31]));
+        }
+    }
+
+    #[test]
+    fn random_passwords_satisfy_policy() {
+        for _ in 0..1024 {
+            assert_valid(&rand_reg_password());
+        }
+    }
 }
 
 /// 保存临时邮箱服务配置。admin_password 传 None = 保持原样（界面不回显密码）。
